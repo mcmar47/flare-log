@@ -14,4 +14,4 @@ export default { async fetch(r, e, c) { const u = new URL(r.url)
   if (u.pathname === "/t/sent") return Response.json(sent)
   const env = { ...e, AI, DROPBOX_REFRESH_TOKEN: "x", DROPBOX_KEY: "k", DROPBOX_SECRET: "s", EXPORT_PASSPHRASE: pass }
   if (u.pathname === "/t/cron") { await worker.scheduled({ cron: u.searchParams.get("c") }, env, c); return new Response("ok") }
-  return worker.fetch(r, env, u.searchParams.has("noaccess") ? {} : c) } }
+  return worker.fetch(r, env, u.searchParams.has("noaccess") ? {} : u.searchParams.has("token") ? { access: { getIdentity: async () => ({}) }, waitUntil: (p) => c.waitUntil(p) } : c) } }

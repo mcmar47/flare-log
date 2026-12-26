@@ -40,17 +40,20 @@ async function whoIs(request, env, ctx) {
   if (!ctx.access) throw new Bad("Sign-in required", 403)
   const people = JSON.parse(env.PEOPLE)
   const email = (await ctx.access.getIdentity())?.email?.toLowerCase()
-  if (email) { if (people[email]) return people[email]; throw new Bad("Not on the list", 403) }
-  const named = request.headers.get("X-Person") // phone shortcuts use a service token, which has no email
-  if (Object.values(people).includes(named)) return named
+  if (email) { if (people[email]) return { person: people[email] }; throw new Bad("Not on the list", 403) }
+  // Phone shortcuts and recorder buttons use a service token, which has no email. They can add notes and nothing else,
+  // so a lost button can't be used to read the diary.
+  const named = request.headers.get("X-Person"), devices = (env.DEVICES ?? "").split(",").map((d) => d.trim()).filter(Boolean)
+  if ([...Object.values(people), ...devices].includes(named)) return { person: named, addOnly: true }
   throw new Bad("Unknown person", 403)
 }
 
 async function route(request, env, ctx) {
-  const person = await whoIs(request, env, ctx)
+  const { person, addOnly } = await whoIs(request, env, ctx)
   const url = new URL(request.url)
   const [, api, what, id, sub] = url.pathname.split("/")
   const is = (method, name) => request.method === method && what === name
+  if (addOnly && !(request.method === "POST" && url.pathname === "/api/notes")) throw new Bad("This key can only add notes", 403)
   if (request.method === "GET" && ["/", "/unlock"].includes(url.pathname)) {
     return new Response(url.pathname === "/" ? page : unlock, { headers: {
       "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY",
@@ -71,7 +74,10 @@ async function route(request, env, ctx) {
     return json({ ok: true })
   }
   if (is("GET", "history")) return json(await getHistory(env, url.searchParams))
-  if (is("POST", "notes") && !id) return json(await addNote(request, env, ctx, person))
+  if (is("POST", "notes") && !id) {
+    const note = await addNote(request, env, ctx, person)
+    return json(addOnly ? { id: note.id, saved: true } : note)
+  }
   if (what === "notes" && id) {
     const note = await env.DB.prepare("SELECT * FROM notes WHERE id=?").bind(id).first()
     if (!note) throw new Bad("No such note", 404)
@@ -136,7 +142,7 @@ async function addNote(request, env, ctx, person) {
     if (Number(request.headers.get("Content-Length")) > MAX_AUDIO) throw new Bad("Recording is too long", 413)
     const audio = await request.arrayBuffer()
     if (audio.byteLength < 500 || audio.byteLength > MAX_AUDIO) throw new Bad("Recording is empty or too long")
-    const ext = type.includes("webm") ? "webm" : type.includes("ogg") ? "ogg" : "m4a"
+    const ext = type.includes("webm") ? "webm" : type.includes("ogg") ? "ogg" : type.includes("wav") ? "wav" : "m4a"
     key = `audio/${at.slice(0, 7)}/${at.replace(":", "")}-${id.slice(0, 8)}.${ext}`
     await env.FILES.put(key, audio, { httpMetadata: { contentType: type || "audio/mp4" } })
   }

@@ -49,6 +49,10 @@ Create a weekly check at healthchecks.io, then `npx wrangler secret put HEALTHCH
 To read the files, open `unlock.html` from the Dropbox folder in a browser on a computer, pick the `.locked` files and enter the
 passphrase. It works without this app. Files downloaded from the app's own page are not encrypted.
 
+## Recorder button (optional, experimental)
+
+`recorder/` is firmware for a $15 push-button box that adds voice notes without a phone. See `recorder/README.md`.
+
 ## Tested so far
 
 Locally, with stand-ins for Cloudflare's AI and for Dropbox: saving, retries, editing, scores, sorting old notes again, encryption and
