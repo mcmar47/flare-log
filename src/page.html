@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="apple-mobile-web-app-title" content="Flare log"><title>Flare log</title>
+<style>
+  :root { font: 17px/1.45 system-ui, sans-serif; color: #223; background: #f7f7f4 }
+  body { max-width: 34rem; margin: 0 auto; padding: 1rem }
+  button, input, select { font: inherit; padding: .5rem .7rem; border: 1px solid #aab; border-radius: .6rem; background: #fff; color: inherit; min-width: 0 }
+  #rec { display: block; width: 100%; padding: 2rem; font-size: 1.4rem; font-weight: 600; background: #1f6f5c; color: #fff; border: 0 }
+  #rec.on { background: #b3261e }
+  .row { display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; margin: .6rem 0 }
+  .row > button.grow { flex: 1 0 40% } button[aria-pressed=true] { background: #223; color: #fff }
+  article { background: #fff; border: 1px solid #dde; border-radius: .8rem; padding: .8rem; margin: .8rem 0 }
+  .entry { display: grid; grid-template-columns: 1fr 1fr; gap: .3rem; padding: .5rem 0; border-top: 1px solid #eef }
+  .entry button { justify-self: end } summary { cursor: pointer; padding: .4rem 0 }
+  .scores { display: grid; grid-template-columns: 3.6rem repeat(4, minmax(0, 1fr)); gap: .25rem; align-items: center; margin: .5rem 0 } .scores button { padding: .5rem 0; font-size: .7rem; min-height: 3.2rem }
+  nav { display: flex; gap: .4rem; margin: 0 0 1rem } nav button { flex: 1; font-weight: 600 }
+  h2 { font-size: 1.05rem; margin: 1.4rem 0 .4rem } [hidden] { display: none !important }
+  #checkin { background: #fff; border: 1px solid #dde; border-radius: .8rem; padding: .3rem .8rem; margin: 1.2rem 0 } #checkin summary { font-weight: 600 }
+  .ask { display: flex; justify-content: space-between; align-items: center; gap: .6rem; margin: .6rem 0 }
+  .hit { display: block; width: 100%; text-align: left; margin: .3rem 0; border-color: #dde } .chips button { padding: .35rem .7rem; font-size: .85rem; border-radius: 2rem }
+  #toast { position: fixed; left: 50%; bottom: 1.5rem; transform: translateX(-50%); background: #1f6f5c; color: #fff; padding: .7rem 1.3rem; border-radius: 2rem; font-weight: 600; opacity: 0; transition: opacity .2s; pointer-events: none }
+  #toast.on { opacity: 1 }
+  .muted { color: #667; font-size: .85rem } .warn { color: #b3261e } audio { width: 100% }
+</style>
+<nav><button id="tabHome">Record</button><button id="tabHist">History</button></nav>
+<div id="home">
+<button id="rec">Record a note</button>
+<p id="msg" class="muted" role="status"></p>
+<form id="typed" class="row"><input id="text" placeholder="Or type a note" aria-label="Type a note" style="flex:1"><button>Add</button></form>
+<div id="refused"></div>
+<div class="row"><button id="prev" aria-label="Previous day">&lsaquo;</button><strong id="date"></strong><button id="next" aria-label="Next day">&rsaquo;</button></div>
+<div id="notes"></div>
+<button id="later" hidden></button>
+<details id="checkin"><summary><span id="ask"></span> <span class="muted" id="sofar"></span></summary>
+<p class="muted">Once a day, tap how bad each one was, on good days too. Tap again to clear it.</p>
+<div id="scores"></div>
+<div id="complete"></div>
+</details>
+</div>
+<div id="hist" hidden>
+<input id="q" type="search" placeholder="Search everything" aria-label="Search everything" style="width:100%;box-sizing:border-box">
+<div class="row chips" id="kinds"></div>
+<div id="hits"></div>
+<button id="more" hidden>Show more</button>
+<p class="muted" id="export"></p>
+<div class="row" id="files"></div>
+</div>
+<div id="toast" role="status"></div>
+<script>
+const $ = (id) => document.getElementById(id)
+const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n }
+const KINDS = ["food", "symptom", "environment", "treatment", "sleep", "illness", "other"], BASIS = { observed: "seen", suspected: "suspected", inferred: "AI's reading" }
+const pad = (n) => String(n).padStart(2, "0")
+const local = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+const say = (t, bad) => { $("msg").textContent = t; $("msg").className = bad ? "warn" : "muted" }
+let hiding
+const toast = (t) => { $("toast").textContent = t; $("toast").className = "on"; clearTimeout(hiding); hiding = setTimeout(() => { $("toast").className = "" }, 2500) }
+let day = local().slice(0, 10)
+const SCALES = { skin: ["Skin", "none", "mild", "moderate", "severe"], itch: ["Itching", "none", "occasional", "frequent", "persistent"], sleep: ["Sleep", "fine", "minor", "significant", "major"] }
+
+async function api(path, opts = {}) {
+  const r = await fetch("/api/" + path, { ...opts, headers: { "X-App": "1", ...opts.headers } })
+  if (r.redirected || !(r.headers.get("Content-Type") || "").includes("json")) throw new Error("Please reload the page and sign in again")
+  const body = await r.json()
+  if (!r.ok) throw Object.assign(new Error(body.error), { refused: [400, 413].includes(r.status) })
+  return body
+}
+
+// Recordings wait on the phone until the server has them, so no signal means late, not lost.
+const db = new Promise((ok, no) => { const q = indexedDB.open("flare-log", 1); q.onupgradeneeded = () => q.result.createObjectStore("waiting", { keyPath: "id" }); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error) })
+const store = async (mode, fn) => { const s = (await db).transaction("waiting", mode).objectStore("waiting"); return new Promise((ok, no) => { const q = fn(s); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error) }) }
+let sending = false
+async function sendWaiting() {
+  if (sending) return
+  sending = true
+  try {
+    const all = await store("readonly", (s) => s.getAll())
+    for (const w of all.filter((w) => !w.refused)) {
+      say("Saving…")
+      let note
+      try { note = await api("notes", { method: "POST", body: w.body, headers: { "Content-Type": w.type, "X-Note-Id": w.id, "X-Recorded-At": w.at } }) }
+      catch (err) { // one note the server won't take must not hold up the rest
+        if (!err.refused) throw err
+        w.refused = err.message; await store("readwrite", (s) => s.put(w)); say(`${err.message}. It is still on this phone, below.`, true); continue
+      }
+      await store("readwrite", (s) => s.delete(w.id))
+      say("Saved. That's all you need to do.")
+      day = w.at.slice(0, 10)
+      if (note.status !== "ready") for (const s of [4, 10, 20, 40]) setTimeout(refresh, s * 1000)
+    }
+    showRefused(all.filter((w) => w.refused))
+    await load()
+  } catch (err) { say(`${err.message}. Your note is safe on this phone and will be sent later.`, true) }
+  finally { sending = false }
+}
+function showRefused(list) {
+  $("refused").replaceChildren(...list.map((w) => el("div", { className: "row" }, `${w.at.replace("T", " ")}: ${w.refused} `,
+    el("a", { href: URL.createObjectURL(new Blob([w.body], { type: w.type })), download: `note-${w.at.replace(":", "")}`, textContent: "Save a copy" }),
+    el("button", { textContent: "Discard", onclick: async () => { await store("readwrite", (s) => s.delete(w.id)); sendWaiting() } }))))
+}
+async function add(body, type, at) { await store("readwrite", (s) => s.put({ id: crypto.randomUUID(), body, type, at })); await sendWaiting() }
+
+let recorder
+$("rec").onclick = async () => {
+  if (recorder) { recorder.stop(); return }
+  try {
+    const mic = await navigator.mediaDevices.getUserMedia({ audio: true }), parts = [], at = local()
+    const type = ["audio/mp4", "audio/webm;codecs=opus"].find((t) => MediaRecorder.isTypeSupported(t))
+    recorder = new MediaRecorder(mic, { mimeType: type, audioBitsPerSecond: 48000 })
+    recorder.ondataavailable = (e) => parts.push(e.data)
+    recorder.onstop = () => {
+      mic.getTracks().forEach((t) => t.stop())
+      const t = recorder.mimeType.split(";")[0]; recorder = null
+      $("rec").className = ""; $("rec").textContent = "Record a note"
+      const sound = new Blob(parts, { type: t })
+      if (sound.size < 500) return say("Nothing was recorded. Try again.", true)
+      add(sound, t, at)
+    }
+    recorder.start(); $("rec").className = "on"; $("rec").textContent = "Stop and save"; say("Recording. Keep the screen on.")
+  } catch { recorder = null; say("The microphone isn't available. Check the browser's permission.", true) }
+}
+$("typed").onsubmit = (e) => { e.preventDefault(); const t = $("text").value.trim(); if (t) { $("text").value = ""; add(JSON.stringify({ text: t }), "application/json", local()) } }
+
+const run = (fn, done = "Saved") => async () => { try { await fn(); toast(done); await load() } catch (err) { toast(err.message); say(err.message, true) } }
+function entryRow(e, box) {
+  const kind = el("select", { ariaLabel: "Type" }, ...KINDS.map((k) => el("option", { value: k, textContent: k, selected: k === e.kind })))
+  const item = el("input", { value: e.item, ariaLabel: "What", placeholder: "What" }), detail = el("input", { value: e.detail, ariaLabel: "Detail", placeholder: "Detail" })
+  const on = el("input", { type: "date", value: e.day ?? "", ariaLabel: "Day, empty if unknown" }), at = el("input", { type: "time", value: e.time ?? "", ariaLabel: "Time, empty if unknown" })
+  const basis = el("select", { ariaLabel: "Seen or suspected" }, ...Object.entries(BASIS).map(([k, t]) => el("option", { value: k, textContent: t, selected: k === (e.basis ?? "observed") })))
+  const rough = el("input", { value: e.when_said ?? "", ariaLabel: "Rough time in words", placeholder: "Rough time, e.g. around lunch" })
+  const row = el("div", { className: "entry" }, kind, item, detail, basis, on, at, rough, el("button", { textContent: "Remove", onclick: () => row.remove() }))
+  row.read = () => ({ kind: kind.value, item: item.value, detail: detail.value, day: on.value, time: at.value, when_said: rough.value, basis: basis.value, quote: e.quote ?? "", day_stated: true })
+  box.append(row)
+}
+const when = (e, n) => [!e.day ? "day unknown" : e.day !== n.recorded_at.slice(0, 10) ? e.day : "", e.time ?? "", e.when_said ? `“${e.when_said}”` : e.day && !e.time ? "time unknown" : "", e.day && !e.day_stated ? "day assumed" : ""].filter(Boolean).join(", ")
+function noteCard(n) {
+  const box = el("div"); n.entries.forEach((e) => entryRow(e, box))
+  const card = el("article", {}, el("div", { className: "muted", textContent: `${$("hist").hidden ? "" : n.recorded_at.slice(0, 10) + " "}${n.recorded_at.slice(11)} · ${n.person} · ${n.status === "new" ? "being sorted" : n.status === "failed" ? "not sorted yet, will retry" : n.reviewed ? "checked" : "not checked, optional"}` }), el("p", { textContent: n.transcript || "(no transcript yet)" }))
+  if (n.has_audio) card.append(el("audio", { controls: true, preload: "none", src: `/api/notes/${n.id}/audio` }))
+  if (n.status === "ready" && !n.entries.length) card.append(el("p", { className: "muted", textContent: "Nothing was picked out of this note. The words above are kept." }))
+  card.append(el("ul", {}, ...n.entries.map((e) => el("li", {}, `${e.item}${e.detail ? `, ${e.detail}` : ""} `, el("span", { className: "muted", textContent: `${e.kind} · ${when(e, n)}${e.basis === "observed" ? "" : ` · ${BASIS[e.basis]}`}`, title: e.quote })))))
+  card.append(el("details", {}, el("summary", { textContent: "Check or change" }), box, el("div", { className: "row" },
+    el("button", { textContent: "Add entry", onclick: () => entryRow({ kind: "food", item: "", detail: "", day: n.recorded_at.slice(0, 10), time: "" }, box) }),
+    el("button", { textContent: "Looks right, save", onclick: run(() => api(`notes/${n.id}/entries`, { method: "PUT", body: JSON.stringify({ entries: [...box.children].map((r) => r.read()) }) })) }),
+    ...(n.status !== "ready" ? [el("button", { textContent: "Try again", onclick: run(() => api(`notes/${n.id}/retry`, { method: "POST" })) })] : []),
+    el("button", { textContent: "Delete", onclick: () => confirm("Delete this note and its recording?") && run(() => api(`notes/${n.id}`, { method: "DELETE" }), "Deleted")() }))))
+  return card
+}
+const refresh = () => { if (!document.querySelector("article details[open]")) load().catch(() => {}) } // never under someone's edits
+const load = () => ($("hist").hidden ? loadDay() : loadHistory())
+function show(tab) {
+  $("home").hidden = tab !== "home"; $("hist").hidden = tab !== "hist"
+  $("tabHome").setAttribute("aria-pressed", tab === "home"); $("tabHist").setAttribute("aria-pressed", tab === "hist")
+  return load().catch((e) => toast(e.message))
+}
+$("tabHome").onclick = () => show("home"); $("tabHist").onclick = () => show("hist")
+
+const FILTERS = { "": "All", food: "Food", symptom: "Symptoms", treatment: "Treatments", environment: "Surroundings", sleep: "Sleep", illness: "Illness", suspected: "Suspicions", other: "Other" }
+let filter = "", asked = 0
+const dayName = (d) => { const t = local().slice(0, 10), y = new Date(Date.parse(t) - 864e5).toISOString().slice(0, 10); return d === t ? "Today" : d === y ? "Yesterday" : new Date(d + "T12:00").toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long", year: "numeric" }) }
+async function loadHistory(skip = 0) {
+  const mine = ++asked
+  $("kinds").replaceChildren(...Object.entries(FILTERS).map(([k, t]) => { const b = el("button", { textContent: t, onclick: () => { filter = k; load().catch((e) => toast(e.message)) } }); b.setAttribute("aria-pressed", k === filter); return b }))
+  const d = await api("history?" + new URLSearchParams({ q: $("q").value, kind: filter, skip }))
+  if (mine !== asked) return // a newer search has started
+  if (!skip) $("hits").replaceChildren()
+  let last = skip ? [...$("hits").querySelectorAll("h2")].at(-1)?.dataset.day : null
+  for (const r of d.rows) {
+    if (r.listed !== last) { const h = el("h2", { textContent: dayName(r.listed) }); h.dataset.day = last = r.listed; $("hits").append(h) }
+    const b = el("button", { className: "hit" }, r.item ? `${r.item}${r.detail ? `, ${r.detail}` : ""} ` : `“${(r.transcript || "Not sorted yet").slice(0, 90)}” `,
+      el("span", { className: "muted", textContent: [r.item && FILTERS[r.kind].replace(/s$/, ""), r.item && when(r, r).replace(r.day + ", ", "").replace(r.day, ""), r.basis && r.basis !== "observed" && BASIS[r.basis], r.person].filter(Boolean).join(" · ") }))
+    b.onclick = async () => { // the original note opens under the entry, and closes on a second tap
+      if (b.nextSibling?.tagName === "ARTICLE") return b.nextSibling.remove()
+      try { b.after(noteCard(await api("notes/" + r.note_id))) } catch (e) { toast(e.message) }
+    }
+    $("hits").append(b)
+  }
+  if (!d.rows.length) $("hits").append(el("p", { className: "muted", textContent: $("q").value || filter ? "Nothing matches." : "Nothing recorded yet." }))
+  $("more").hidden = d.next == null; $("more").onclick = () => loadHistory(d.next).catch((e) => toast(e.message))
+}
+let typing; $("q").oninput = () => { clearTimeout(typing); typing = setTimeout(() => load().catch((e) => toast(e.message)), 300) }
+
+async function loadDay() {
+  const d = await api("day?date=" + day)
+  $("date").textContent = d.date === d.today ? "Today" : dayName(d.date)
+  const toggle = (text, field, on, value, label) => { const b = el("button", { textContent: text, ariaLabel: label ?? text, onclick: run(() => api("day/" + day, { method: "PUT", body: JSON.stringify({ [field]: value }) })) }); b.setAttribute("aria-pressed", on); return b }
+  $("scores").replaceChildren(...Object.entries(SCALES).map(([field, [name, ...words]]) => el("div", { className: "scores" }, el("span", { textContent: name }),
+    ...words.map((w, i) => toggle(`${i} ${w}`, field, d[field] === i, d[field] === i ? null : i, `${name}: ${i} ${w}`)))))
+  const that = d.date === d.today ? "today" : "that day"
+  $("ask").textContent = d.date === d.today ? "How was today?" : `How was ${dayName(d.date)}?`
+  const done = Object.entries(SCALES).filter(([f]) => d[f] != null).map(([f, [name]]) => `${name} ${d[f]}`); $("sofar").textContent = done.join(" · ") || "not filled in"
+  const ask = (text, field) => el("div", { className: "ask" }, text, toggle(d[field] ? "Yes ✓" : "Yes", field, !!d[field], d[field] ? 0 : 1, text))
+  $("complete").replaceChildren(ask(`Did you log all the food ${that}?`, "food_complete"), ask(`Did you log everything else ${that}?`, "other_complete"))
+  $("later").hidden = !d.later.count; $("later").textContent = `${d.later.count} to check when you have time`
+  $("later").onclick = () => { day = d.later.first; load().catch((e) => say(e.message, true)) }
+  $("old").hidden = !d.old; $("old").textContent = `Sort ${d.old} older notes with the newer AI`
+  $("notes").replaceChildren(...(d.notes.length ? d.notes.map(noteCard) : [el("p", { className: "muted", textContent: `No notes ${that}.` })]))
+  const late = d.lastExport && (!d.lastExport.ok || Date.now() - Date.parse(d.lastExport.ran_at) > 9 * 864e5)
+  $("export").textContent = d.lastExport ? `Last export ${d.lastExport.ran_at.slice(0, 10)}: ${d.lastExport.message}` : "No export yet"
+  $("export").className = late ? "warn" : "muted"
+}
+$("files").append(...["daily.csv", "entries.csv", "notes.csv", "everything.json"].map((f) => el("a", { href: "/api/export/" + f, textContent: f })), el("button", { textContent: "Export now", onclick: run(() => api("export", { method: "POST" }), "Export finished") }), el("button", { id: "old", hidden: true, onclick: run(() => api("resort", { method: "POST" })) }))
+const move = (n) => { day = new Date(Date.parse(day) + n * 864e5).toISOString().slice(0, 10); load().catch((e) => say(e.message, true)) }
+$("prev").onclick = () => move(-1); $("next").onclick = () => move(1)
+addEventListener("online", sendWaiting)
+show("home").then(sendWaiting).catch((e) => say(e.message, true))
+</script>
+</html>

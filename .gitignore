@@ -1,0 +1,14 @@
+node_modules/
+.wrangler/
+.dev.vars
+test/.state*
+test/*.log
+test/*.png
+test/cprof*
+test/.wrangler/
+demo/.wrangler/
+demo/.state*
+secrets/
+
+# the demo site is kept out of the public repo
+demo/

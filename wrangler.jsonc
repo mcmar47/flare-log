@@ -1,0 +1,17 @@
+{
+  "name": "flare-log",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true, "logs": { "invocation_logs": false } }, // errors only, no request details
+  "ai": { "binding": "AI" },
+  "d1_databases": [{ "binding": "DB", "database_name": "flare-log", "database_id": "PASTE_ID_HERE" }],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "flare-log", "jurisdiction": "eu" }],
+  "triggers": { "crons": ["15 10 * * *", "45 10 * * SUN"] }, // UTC: daily upkeep, weekly export
+  "vars": {
+    "TIMEZONE": "Europe/London",
+    "LANGUAGE": "en", // the language you speak in notes; "" lets the AI work it out for each note
+    "LATITUDE": "51.5", "LONGITUDE": "-0.1", // one decimal place is close enough, and keeps the address out
+    "PEOPLE": "{\"parent1@example.com\":\"Parent 1\",\"parent2@example.com\":\"Parent 2\"}"
+  }
+}

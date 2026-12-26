@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Open locked flare log files</title>
+<style>body { font: 17px/1.5 system-ui, sans-serif; max-width: 34rem; margin: 2rem auto; padding: 0 1rem; color: #223 } input { font: inherit; width: 100%; box-sizing: border-box; margin: .3rem 0 1rem }</style>
+<h1>Open locked files</h1>
+<p>Choose files ending in <b>.locked</b> and enter the export passphrase. Everything happens on this device; nothing is uploaded.</p>
+<label>Passphrase<input id="pass" type="password" autocomplete="off"></label>
+<label>Files<input id="files" type="file" multiple></label>
+<button id="go">Unlock</button>
+<ul id="out"></ul>
+<script>
+async function unlockFile(buffer, passphrase) {
+  const b = new Uint8Array(buffer)
+  if (new TextDecoder().decode(b.slice(0, 6)) !== "FLARE1") throw new Error("not a locked flare log file")
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(passphrase), "PBKDF2", false, ["deriveKey"])
+  const key = await crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt: b.slice(6, 22), iterations: 100000 }, base, { name: "AES-GCM", length: 256 }, false, ["decrypt"])
+  try { return await crypto.subtle.decrypt({ name: "AES-GCM", iv: b.slice(22, 34) }, key, b.slice(34)) } catch { throw new Error("wrong passphrase, or the file is damaged") }
+}
+document.getElementById("go").onclick = async () => {
+  const out = document.getElementById("out"); out.replaceChildren()
+  for (const f of document.getElementById("files").files) {
+    const li = document.createElement("li"); out.append(li)
+    try {
+      const name = f.name.replace(/\.locked$/, ""), a = document.createElement("a")
+      a.href = URL.createObjectURL(new Blob([await unlockFile(await f.arrayBuffer(), document.getElementById("pass").value)])); a.download = name; a.textContent = `Save ${name}`; li.append(a)
+    } catch (err) { li.textContent = `${f.name}: ${err.message}` }
+  }
+}
+</script>
+</html>
